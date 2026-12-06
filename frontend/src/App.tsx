@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 
 const API = {
-  identity: import.meta.env.VITE_IDENTITY_URL ?? 'http://localhost:3001',
-  allocation: import.meta.env.VITE_ALLOCATION_URL ?? 'http://localhost:3002',
-  scoring: import.meta.env.VITE_SCORING_URL ?? 'http://localhost:3003',
-  notification: import.meta.env.VITE_NOTIFICATION_URL ?? 'http://localhost:3004',
-  simulators: import.meta.env.VITE_SIMULATORS_URL ?? 'http://localhost:3005',
+  identity: import.meta.env.VITE_IDENTITY_URL ?? '/api/identity',
+  allocation: import.meta.env.VITE_ALLOCATION_URL ?? '/api/allocation',
+  scoring: import.meta.env.VITE_SCORING_URL ?? '/api/scoring',
+  notification: import.meta.env.VITE_NOTIFICATION_URL ?? '/api/notification',
+  simulators: import.meta.env.VITE_SIMULATORS_URL ?? '/api/simulators',
 };
 
 type Role = 'candidate' | 'admin' | 'hub' | 'department';
