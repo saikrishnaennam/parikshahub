@@ -46,8 +46,14 @@ export class BrokerClient {
         logInfo(this.serviceName, 'Connected to RabbitMQ broker');
         return this.channel;
       } catch (err) {
-        if (attempt === retries) throw err;
-        logInfo(this.serviceName, `Waiting for RabbitMQ (attempt ${attempt}/${retries})...`);
+        const msg =
+          err instanceof AggregateError
+            ? err.errors.map((e) => (e instanceof Error ? e.message : String(e))).join('; ')
+            : err instanceof Error
+              ? err.message
+              : String(err);
+        if (attempt === retries) throw new Error(`RabbitMQ connect failed: ${msg}`);
+        logInfo(this.serviceName, `Waiting for RabbitMQ (attempt ${attempt}/${retries})...`, { error: msg });
         await new Promise((r) => setTimeout(r, delayMs));
       }
     }
