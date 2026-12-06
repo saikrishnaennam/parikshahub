@@ -1,5 +1,10 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
+ARG VITE_IDENTITY_URL
+ARG VITE_ALLOCATION_URL
+ARG VITE_SCORING_URL
+ARG VITE_NOTIFICATION_URL
+ARG VITE_SIMULATORS_URL
 COPY frontend/package.json frontend/
 RUN npm install --prefix frontend --ignore-scripts
 COPY frontend frontend
