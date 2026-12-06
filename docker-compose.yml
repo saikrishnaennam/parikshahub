@@ -1,0 +1,269 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: pariksha
+      POSTGRES_PASSWORD: pariksha_secret
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pariksha"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6380:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: pariksha
+      RABBITMQ_DEFAULT_PASS: pariksha_secret
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmqdata:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: chainguard/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: pariksha_minio
+      MINIO_ROOT_PASSWORD: pariksha_minio_secret
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+
+  simulators:
+    build:
+      context: .
+      dockerfile: services/simulators/Dockerfile
+    environment:
+      PORT: 3005
+      REDIS_URL: redis://redis:6379
+    ports:
+      - "3005:3005"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  identity-payment-service:
+    build:
+      context: .
+      dockerfile: services/identity-payment/Dockerfile
+    environment:
+      PORT: 3001
+      SERVICE_NAME: identity-payment-service
+      DATABASE_URL: postgres://pariksha:pariksha_secret@postgres:5432/identity_payment_db
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_URL: amqp://pariksha:pariksha_secret@rabbitmq:5672
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: 9000
+      MINIO_ACCESS_KEY: pariksha_minio
+      MINIO_SECRET_KEY: pariksha_minio_secret
+      PAYMENT_GATEWAY_URL: http://simulators:3005/gateway
+      JWT_SECRET: parikshahub_dev_jwt_secret_2026
+    ports:
+      - "3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_started
+
+  allocation-admit-service:
+    build:
+      context: .
+      dockerfile: services/allocation-admit/Dockerfile
+    environment:
+      PORT: 3002
+      SERVICE_NAME: allocation-admit-service
+      ROLE: api
+      DATABASE_URL: postgres://pariksha:pariksha_secret@postgres:5432/allocation_admit_db
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_URL: amqp://pariksha:pariksha_secret@rabbitmq:5672
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: 9000
+      MINIO_ACCESS_KEY: pariksha_minio
+      MINIO_SECRET_KEY: pariksha_minio_secret
+      JWT_SECRET: parikshahub_dev_jwt_secret_2026
+    ports:
+      - "3002:3002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_started
+
+  allocation-worker:
+    build:
+      context: .
+      dockerfile: services/allocation-admit/Dockerfile
+    environment:
+      SERVICE_NAME: allocation-admit-worker
+      ROLE: worker
+      DATABASE_URL: postgres://pariksha:pariksha_secret@postgres:5432/allocation_admit_db
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_URL: amqp://pariksha:pariksha_secret@rabbitmq:5672
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: 9000
+      MINIO_ACCESS_KEY: pariksha_minio
+      MINIO_SECRET_KEY: pariksha_minio_secret
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_started
+
+  scoring-result-service:
+    build:
+      context: .
+      dockerfile: services/scoring-result/Dockerfile
+    environment:
+      PORT: 3003
+      SERVICE_NAME: scoring-result-service
+      ROLE: api
+      DATABASE_URL: postgres://pariksha:pariksha_secret@postgres:5432/scoring_result_db
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_URL: amqp://pariksha:pariksha_secret@rabbitmq:5672
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: 9000
+      MINIO_ACCESS_KEY: pariksha_minio
+      MINIO_SECRET_KEY: pariksha_minio_secret
+      IDENTITY_SERVICE_URL: http://identity-payment-service:3001
+      JWT_SECRET: parikshahub_dev_jwt_secret_2026
+    ports:
+      - "3003:3003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_started
+
+  scoring-worker:
+    build:
+      context: .
+      dockerfile: services/scoring-result/Dockerfile
+    environment:
+      SERVICE_NAME: scoring-result-worker
+      ROLE: worker
+      DATABASE_URL: postgres://pariksha:pariksha_secret@postgres:5432/scoring_result_db
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_URL: amqp://pariksha:pariksha_secret@rabbitmq:5672
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: 9000
+      MINIO_ACCESS_KEY: pariksha_minio
+      MINIO_SECRET_KEY: pariksha_minio_secret
+      IDENTITY_SERVICE_URL: http://identity-payment-service:3001
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      minio:
+        condition: service_started
+
+  notification-dept-service:
+    build:
+      context: .
+      dockerfile: services/notification-dept/Dockerfile
+    environment:
+      PORT: 3004
+      SERVICE_NAME: notification-dept-service
+      ROLE: api
+      DATABASE_URL: postgres://pariksha:pariksha_secret@postgres:5432/notification_dept_db
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_URL: amqp://pariksha:pariksha_secret@rabbitmq:5672
+      SMS_VENDOR_URL: http://simulators:3005/sms
+      WHATSAPP_VENDOR_URL: http://simulators:3005/whatsapp
+      DEPT_WEBHOOK_BASE_URL: http://simulators:3005/departments
+      JWT_SECRET: parikshahub_dev_jwt_secret_2026
+    ports:
+      - "3004:3004"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  notification-worker:
+    build:
+      context: .
+      dockerfile: services/notification-dept/Dockerfile
+    environment:
+      SERVICE_NAME: notification-dept-worker
+      ROLE: worker
+      DATABASE_URL: postgres://pariksha:pariksha_secret@postgres:5432/notification_dept_db
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_URL: amqp://pariksha:pariksha_secret@rabbitmq:5672
+      SMS_VENDOR_URL: http://simulators:3005/sms
+      WHATSAPP_VENDOR_URL: http://simulators:3005/whatsapp
+      DEPT_WEBHOOK_BASE_URL: http://simulators:3005/departments
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "5173:80"
+    depends_on:
+      - identity-payment-service
+      - allocation-admit-service
+      - scoring-result-service
+      - notification-dept-service
+      - simulators
+
+volumes:
+  pgdata:
+  redisdata:
+  rabbitmqdata:
+  miniodata:
