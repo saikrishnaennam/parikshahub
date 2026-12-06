@@ -79,5 +79,5 @@ In the Frontend (`http://localhost:5173`) or via `POST http://localhost:3001/aut
 
 ## Links
 
-- **Live URL:** https://28a72ff224bda6.app.lhr.life
+- **Live URL:** `<DEPLOYED_PUBLIC_URL>`
 - **Walkthrough Video:** `<GOOGLE_DRIVE_OR_LOOM_URL>`

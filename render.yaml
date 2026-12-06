@@ -1,0 +1,122 @@
+databases:
+  - name: parikshahub-postgres
+    plan: free
+    databaseName: parikshahub
+    user: pariksha
+
+services:
+  - type: keyvalue
+    name: parikshahub-redis
+    plan: free
+    ipAllowList: []
+
+  - type: web
+    name: parikshahub-simulators
+    runtime: docker
+    dockerfilePath: ./services/simulators/Dockerfile
+    dockerContext: .
+    plan: free
+    envVars:
+      - key: PORT
+        value: 3005
+
+  - type: web
+    name: parikshahub-identity-payment
+    runtime: docker
+    dockerfilePath: ./services/identity-payment/Dockerfile
+    dockerContext: .
+    plan: free
+    envVars:
+      - key: PORT
+        value: 3001
+      - key: SERVICE_NAME
+        value: identity-payment-service
+      - key: DATABASE_URL
+        fromDatabase:
+          name: parikshahub-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: parikshahub-redis
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+
+  - type: web
+    name: parikshahub-allocation-admit
+    runtime: docker
+    dockerfilePath: ./services/allocation-admit/Dockerfile
+    dockerContext: .
+    plan: free
+    envVars:
+      - key: PORT
+        value: 3002
+      - key: SERVICE_NAME
+        value: allocation-admit-service
+      - key: ROLE
+        value: api
+      - key: DATABASE_URL
+        fromDatabase:
+          name: parikshahub-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: parikshahub-redis
+          property: connectionString
+      - key: JWT_SECRET
+        sync: false
+
+  - type: web
+    name: parikshahub-scoring-result
+    runtime: docker
+    dockerfilePath: ./services/scoring-result/Dockerfile
+    dockerContext: .
+    plan: free
+    envVars:
+      - key: PORT
+        value: 3003
+      - key: SERVICE_NAME
+        value: scoring-result-service
+      - key: ROLE
+        value: api
+      - key: DATABASE_URL
+        fromDatabase:
+          name: parikshahub-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: parikshahub-redis
+          property: connectionString
+
+  - type: web
+    name: parikshahub-notification-dept
+    runtime: docker
+    dockerfilePath: ./services/notification-dept/Dockerfile
+    dockerContext: .
+    plan: free
+    envVars:
+      - key: PORT
+        value: 3004
+      - key: SERVICE_NAME
+        value: notification-dept-service
+      - key: ROLE
+        value: api
+      - key: DATABASE_URL
+        fromDatabase:
+          name: parikshahub-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: parikshahub-redis
+          property: connectionString
+
+  - type: web
+    name: parikshahub-frontend
+    runtime: docker
+    dockerfilePath: ./frontend/Dockerfile
+    dockerContext: .
+    plan: free
