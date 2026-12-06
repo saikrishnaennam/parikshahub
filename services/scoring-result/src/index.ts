@@ -55,7 +55,6 @@ async function bootstrap() {
     process.env.RABBITMQ_URL ?? 'amqp://pariksha:pariksha_secret@localhost:5672',
     SERVICE_NAME
   );
-  await broker.connect();
 
   const minio = createMinioClient();
   try {
@@ -67,57 +66,64 @@ async function bootstrap() {
   }
 
   if (ROLE === 'api') {
-    startOutboxRelay(pool, broker, SERVICE_NAME);
+    try {
+      await broker.connect();
+      startOutboxRelay(pool, broker, SERVICE_NAME);
 
-    // Sync candidates, seat allocations, and objection fee payments
-    await broker.consume(
-      {
-        queueName: 'scoring.candidate-sync',
-        routingKeys: [
-          'identity.applicant.registered',
-          'allocation.seat.assigned',
-          'identity.payment.objection_fee_paid',
-        ],
-        prefetch: 20,
-      },
-      async (event) => {
-        await withTransaction(pool, async (client) => {
-          const fresh = await markEventProcessed(client, event.eventId, 'scoring-candidate-sync');
-          if (!fresh) return;
+      // Sync candidates, seat allocations, and objection fee payments
+      await broker.consume(
+        {
+          queueName: 'scoring.candidate-sync',
+          routingKeys: [
+            'identity.applicant.registered',
+            'allocation.seat.assigned',
+            'identity.payment.objection_fee_paid',
+          ],
+          prefetch: 20,
+        },
+        async (event) => {
+          await withTransaction(pool, async (client) => {
+            const fresh = await markEventProcessed(client, event.eventId, 'scoring-candidate-sync');
+            if (!fresh) return;
 
-          if (event.eventType === 'ApplicantRegistered') {
-            const p = event.payload as {
-              applicantId: string;
-              fullName: string;
-              dob: string;
-              phone: string;
-            };
-            await client.query(
-              `INSERT INTO scoring_candidates (applicant_id, full_name, dob, phone)
-               VALUES ($1,$2,$3,$4) ON CONFLICT (applicant_id) DO NOTHING`,
-              [p.applicantId, p.fullName, p.dob, p.phone]
-            );
-          } else if (event.eventType === 'SeatAllocated') {
-            const p = event.payload as {
-              applicantId: string;
-              rollNo: string;
-              centreId: string;
-              shiftNo: number;
-            };
-            await client.query(
-              `UPDATE scoring_candidates SET roll_no = $1, centre_id = $2, shift_no = $3 WHERE applicant_id = $4`,
-              [p.rollNo, p.centreId, p.shiftNo, p.applicantId]
-            );
-          } else if (event.eventType === 'ObjectionFeePaid') {
-            const p = event.payload as { objectionId: string };
-            await client.query(
-              `UPDATE objections SET status = 'SUBMITTED' WHERE id = $1 AND status = 'PENDING_PAYMENT'`,
-              [p.objectionId]
-            );
-          }
-        });
-      }
-    );
+            if (event.eventType === 'ApplicantRegistered') {
+              const p = event.payload as {
+                applicantId: string;
+                fullName: string;
+                dob: string;
+                phone: string;
+              };
+              await client.query(
+                `INSERT INTO scoring_candidates (applicant_id, full_name, dob, phone)
+                 VALUES ($1,$2,$3,$4) ON CONFLICT (applicant_id) DO NOTHING`,
+                [p.applicantId, p.fullName, p.dob, p.phone]
+              );
+            } else if (event.eventType === 'SeatAllocated') {
+              const p = event.payload as {
+                applicantId: string;
+                rollNo: string;
+                centreId: string;
+                shiftNo: number;
+              };
+              await client.query(
+                `UPDATE scoring_candidates SET roll_no = $1, centre_id = $2, shift_no = $3 WHERE applicant_id = $4`,
+                [p.rollNo, p.centreId, p.shiftNo, p.applicantId]
+              );
+            } else if (event.eventType === 'ObjectionFeePaid') {
+              const p = event.payload as { objectionId: string };
+              await client.query(
+                `UPDATE objections SET status = 'SUBMITTED' WHERE id = $1 AND status = 'PENDING_PAYMENT'`,
+                [p.objectionId]
+              );
+            }
+          });
+        }
+      );
+    } catch (err) {
+      logError(SERVICE_NAME, 'RabbitMQ init warning (HTTP API still starting)', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
 
     const app = express();
     app.use(cors());

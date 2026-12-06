@@ -41,7 +41,6 @@ async function bootstrap() {
     process.env.RABBITMQ_URL ?? 'amqp://pariksha:pariksha_secret@localhost:5672',
     SERVICE_NAME
   );
-  await broker.connect();
 
   const minio = createMinioClient();
   try {
@@ -53,83 +52,90 @@ async function bootstrap() {
   }
 
   const gatewayUrl = process.env.PAYMENT_GATEWAY_URL ?? 'http://localhost:3005/gateway';
-  startOutboxRelay(pool, broker, SERVICE_NAME);
+  try {
+    await broker.connect();
+    startOutboxRelay(pool, broker, SERVICE_NAME);
 
-  // Consume ObjectionUpheld events to trigger idempotent refunds (Scenario 9)
-  await broker.consume(
-    {
-      queueName: 'identity-payment.objection-refunds',
-      routingKeys: ['scoring.objection.upheld'],
-      prefetch: 10,
-    },
-    async (event) => {
-      const payload = event.payload as {
-        objectionId: string;
-        applicantId: string;
-      };
-      await withTransaction(pool, async (client) => {
-        const fresh = await markEventProcessed(client, event.eventId, 'identity-payment-refunds');
-        if (!fresh) return;
-
-        const { rows } = await client.query<{
-          id: string;
-          applicant_id: string;
-          purpose: 'EXAM_FEE' | 'OBJECTION_FEE';
-          purpose_ref: string;
-          amount_inr: number;
-          status: LedgerRecord['status'];
-          gateway_txn_id: string;
-          refund_id: string | null;
-        }>(
-          `SELECT * FROM payment_ledger
-           WHERE applicant_id = $1 AND purpose = 'OBJECTION_FEE' AND purpose_ref = $2
-           FOR UPDATE`,
-          [payload.applicantId, payload.objectionId]
-        );
-        const row = rows[0];
-        if (!row) return;
-
-        const record: LedgerRecord = {
-          id: row.id,
-          applicantId: row.applicant_id,
-          purpose: row.purpose,
-          purposeRef: row.purpose_ref,
-          amountInr: row.amount_inr,
-          status: row.status,
-          gatewayTxnId: row.gateway_txn_id,
-          refundId: row.refund_id,
+    // Consume ObjectionUpheld events to trigger idempotent refunds (Scenario 9)
+    await broker.consume(
+      {
+        queueName: 'identity-payment.objection-refunds',
+        routingKeys: ['scoring.objection.upheld'],
+        prefetch: 10,
+      },
+      async (event) => {
+        const payload = event.payload as {
+          objectionId: string;
+          applicantId: string;
         };
-        if (!canInitiateRefund(record)) return;
+        await withTransaction(pool, async (client) => {
+          const fresh = await markEventProcessed(client, event.eventId, 'identity-payment-refunds');
+          if (!fresh) return;
 
-        const refundId = `REF-${row.gateway_txn_id}`;
-        await fetch(`${gatewayUrl}/refund`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Correlation-ID': event.correlationId },
-          body: JSON.stringify({ txnId: row.gateway_txn_id, amountInr: row.amount_inr }),
-        });
+          const { rows } = await client.query<{
+            id: string;
+            applicant_id: string;
+            purpose: 'EXAM_FEE' | 'OBJECTION_FEE';
+            purpose_ref: string;
+            amount_inr: number;
+            status: LedgerRecord['status'];
+            gateway_txn_id: string;
+            refund_id: string | null;
+          }>(
+            `SELECT * FROM payment_ledger
+             WHERE applicant_id = $1 AND purpose = 'OBJECTION_FEE' AND purpose_ref = $2
+             FOR UPDATE`,
+            [payload.applicantId, payload.objectionId]
+          );
+          const row = rows[0];
+          if (!row) return;
 
-        await client.query(
-          `UPDATE payment_ledger
-           SET status = 'REFUNDED', refund_id = $1, updated_at = NOW()
-           WHERE id = $2`,
-          [refundId, row.id]
-        );
-
-        const refundEvent = createDomainEvent(
-          'ObjectionRefunded',
-          SERVICE_NAME,
-          event.correlationId,
-          {
-            applicantId: payload.applicantId,
-            objectionId: payload.objectionId,
-            refundId,
+          const record: LedgerRecord = {
+            id: row.id,
+            applicantId: row.applicant_id,
+            purpose: row.purpose,
+            purposeRef: row.purpose_ref,
             amountInr: row.amount_inr,
-          }
-        );
-        await insertOutboxEvent(client, refundEvent, 'identity.payment.refunded');
-      });
-    }
-  );
+            status: row.status,
+            gatewayTxnId: row.gateway_txn_id,
+            refundId: row.refund_id,
+          };
+          if (!canInitiateRefund(record)) return;
+
+          const refundId = `REF-${row.gateway_txn_id}`;
+          await fetch(`${gatewayUrl}/refund`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Correlation-ID': event.correlationId },
+            body: JSON.stringify({ txnId: row.gateway_txn_id, amountInr: row.amount_inr }),
+          });
+
+          await client.query(
+            `UPDATE payment_ledger
+             SET status = 'REFUNDED', refund_id = $1, updated_at = NOW()
+             WHERE id = $2`,
+            [refundId, row.id]
+          );
+
+          const refundEvent = createDomainEvent(
+            'ObjectionRefunded',
+            SERVICE_NAME,
+            event.correlationId,
+            {
+              applicantId: payload.applicantId,
+              objectionId: payload.objectionId,
+              refundId,
+              amountInr: row.amount_inr,
+            }
+          );
+          await insertOutboxEvent(client, refundEvent, 'identity.payment.refunded');
+        });
+      }
+    );
+  } catch (err) {
+    logError(SERVICE_NAME, 'RabbitMQ init warning (HTTP API still starting)', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 
   const app = express();
   app.use(cors());

@@ -33,7 +33,9 @@ async function bootstrap() {
     process.env.RABBITMQ_URL ?? 'amqp://pariksha:pariksha_secret@localhost:5672',
     SERVICE_NAME
   );
-  await broker.connect();
+  if (ROLE !== 'api') {
+    await broker.connect();
+  }
 
   const smsVendorUrl = process.env.SMS_VENDOR_URL ?? 'http://localhost:3005/sms';
   const whatsappVendorUrl = process.env.WHATSAPP_VENDOR_URL ?? 'http://localhost:3005/whatsapp';

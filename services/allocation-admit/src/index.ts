@@ -44,7 +44,6 @@ async function bootstrap() {
     process.env.RABBITMQ_URL ?? 'amqp://pariksha:pariksha_secret@localhost:5672',
     SERVICE_NAME
   );
-  await broker.connect();
 
   const minio = createMinioClient();
   try {
@@ -56,97 +55,104 @@ async function bootstrap() {
   }
 
   if (ROLE === 'api') {
-    startOutboxRelay(pool, broker, SERVICE_NAME);
+    try {
+      await broker.connect();
+      startOutboxRelay(pool, broker, SERVICE_NAME);
 
-    // Sync candidate registration, fee payment, and high-priority photo updates
-    await broker.consume(
-      {
-        queueName: 'allocation.candidate-sync',
-        routingKeys: [
-          'identity.applicant.registered',
-          'identity.payment.exam_fee_paid',
-          'identity.applicant.photo_updated',
-        ],
-        prefetch: 20,
-      },
-      async (event) => {
-        await withTransaction(pool, async (client) => {
-          const fresh = await markEventProcessed(client, event.eventId, 'allocation-candidate-sync');
-          if (!fresh) return;
+      // Sync candidate registration, fee payment, and high-priority photo updates
+      await broker.consume(
+        {
+          queueName: 'allocation.candidate-sync',
+          routingKeys: [
+            'identity.applicant.registered',
+            'identity.payment.exam_fee_paid',
+            'identity.applicant.photo_updated',
+          ],
+          prefetch: 20,
+        },
+        async (event) => {
+          await withTransaction(pool, async (client) => {
+            const fresh = await markEventProcessed(client, event.eventId, 'allocation-candidate-sync');
+            if (!fresh) return;
 
-          if (event.eventType === 'ApplicantRegistered') {
-            const p = event.payload as {
-              applicantId: string;
-              fullName: string;
-              dob: string;
-              phone: string;
-              feeStatus: string;
-              disabilityGroundFloor: boolean;
-              requiresScribe: boolean;
-              prefDistrict1: string;
-              prefDistrict2: string;
-              prefDistrict3: string;
-              photoObjectKey: string;
-              appliedAt: string;
-            };
-            await client.query(
-              `INSERT INTO allocation_candidates (
-                applicant_id, full_name, dob, phone, disability_ground_floor, requires_scribe,
-                pref_district_1, pref_district_2, pref_district_3, photo_object_key, eligible, applied_at
-              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-              ON CONFLICT (applicant_id) DO NOTHING`,
-              [
+            if (event.eventType === 'ApplicantRegistered') {
+              const p = event.payload as {
+                applicantId: string;
+                fullName: string;
+                dob: string;
+                phone: string;
+                feeStatus: string;
+                disabilityGroundFloor: boolean;
+                requiresScribe: boolean;
+                prefDistrict1: string;
+                prefDistrict2: string;
+                prefDistrict3: string;
+                photoObjectKey: string;
+                appliedAt: string;
+              };
+              await client.query(
+                `INSERT INTO allocation_candidates (
+                  applicant_id, full_name, dob, phone, disability_ground_floor, requires_scribe,
+                  pref_district_1, pref_district_2, pref_district_3, photo_object_key, eligible, applied_at
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+                ON CONFLICT (applicant_id) DO NOTHING`,
+                [
+                  p.applicantId,
+                  p.fullName,
+                  p.dob,
+                  p.phone,
+                  p.disabilityGroundFloor,
+                  p.requiresScribe,
+                  p.prefDistrict1,
+                  p.prefDistrict2,
+                  p.prefDistrict3,
+                  p.photoObjectKey,
+                  p.feeStatus === 'WAIVED' || p.feeStatus === 'PAID',
+                  p.appliedAt,
+                ]
+              );
+            } else if (event.eventType === 'ExamFeePaid') {
+              const p = event.payload as { applicantId: string };
+              await client.query(`UPDATE allocation_candidates SET eligible = TRUE WHERE applicant_id = $1`, [
                 p.applicantId,
-                p.fullName,
-                p.dob,
-                p.phone,
-                p.disabilityGroundFloor,
-                p.requiresScribe,
-                p.prefDistrict1,
-                p.prefDistrict2,
-                p.prefDistrict3,
+              ]);
+            } else if (event.eventType === 'CandidatePhotoUpdated') {
+              // Scenario 5: Photo updated -> update photo & enqueue priority-10 admit card regeneration
+              const p = event.payload as { applicantId: string; photoObjectKey: string };
+              await client.query(`UPDATE allocation_candidates SET photo_object_key = $1 WHERE applicant_id = $2`, [
                 p.photoObjectKey,
-                p.feeStatus === 'WAIVED' || p.feeStatus === 'PAID',
-                p.appliedAt,
-              ]
-            );
-          } else if (event.eventType === 'ExamFeePaid') {
-            const p = event.payload as { applicantId: string };
-            await client.query(`UPDATE allocation_candidates SET eligible = TRUE WHERE applicant_id = $1`, [
-              p.applicantId,
-            ]);
-          } else if (event.eventType === 'CandidatePhotoUpdated') {
-            // Scenario 5: Photo updated -> update photo & enqueue priority-10 admit card regeneration
-            const p = event.payload as { applicantId: string; photoObjectKey: string };
-            await client.query(`UPDATE allocation_candidates SET photo_object_key = $1 WHERE applicant_id = $2`, [
-              p.photoObjectKey,
-              p.applicantId,
-            ]);
-            const allocRes = await client.query<{
-              roll_no: string;
-              centre_id: string;
-              centre_shift_id: string;
-              shift_no: number;
-            }>(`SELECT roll_no, centre_id, centre_shift_id, shift_no FROM seat_allocations WHERE applicant_id = $1`, [
-              p.applicantId,
-            ]);
-            const alloc = allocRes.rows[0];
-            if (alloc) {
-              const ev = createDomainEvent('AdmitCardRequested', SERVICE_NAME, event.correlationId, {
-                applicantId: p.applicantId,
-                rollNo: alloc.roll_no,
-                centreId: alloc.centre_id,
-                centreShiftId: alloc.centre_shift_id,
-                shiftNo: alloc.shift_no,
-                photoObjectKey: p.photoObjectKey,
-                reason: 'PHOTO_UPDATED',
-              });
-              await insertOutboxEvent(client, ev, 'allocation.admit_card.generate', 10);
+                p.applicantId,
+              ]);
+              const allocRes = await client.query<{
+                roll_no: string;
+                centre_id: string;
+                centre_shift_id: string;
+                shift_no: number;
+              }>(`SELECT roll_no, centre_id, centre_shift_id, shift_no FROM seat_allocations WHERE applicant_id = $1`, [
+                p.applicantId,
+              ]);
+              const alloc = allocRes.rows[0];
+              if (alloc) {
+                const ev = createDomainEvent('AdmitCardRequested', SERVICE_NAME, event.correlationId, {
+                  applicantId: p.applicantId,
+                  rollNo: alloc.roll_no,
+                  centreId: alloc.centre_id,
+                  centreShiftId: alloc.centre_shift_id,
+                  shiftNo: alloc.shift_no,
+                  photoObjectKey: p.photoObjectKey,
+                  reason: 'PHOTO_UPDATED',
+                });
+                await insertOutboxEvent(client, ev, 'allocation.admit_card.generate', 10);
+              }
             }
-          }
-        });
-      }
-    );
+          });
+        }
+      );
+    } catch (err) {
+      logError(SERVICE_NAME, 'RabbitMQ init warning (HTTP API still starting)', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
 
     const app = express();
     app.use(cors());
