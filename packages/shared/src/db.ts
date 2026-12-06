@@ -32,8 +32,10 @@ export async function withTransaction<T>(
 }
 
 export async function runMigrations(pool: Pool, migrationsDir: string): Promise<void> {
+  const safeSvc = (process.env.SERVICE_NAME ?? 'default').replace(/[^a-zA-Z0-9_]/g, '_');
+  const migrationsTable = `schema_migrations_${safeSvc}`;
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS schema_migrations (
+    CREATE TABLE IF NOT EXISTS ${migrationsTable} (
       filename TEXT PRIMARY KEY,
       applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
@@ -44,13 +46,13 @@ export async function runMigrations(pool: Pool, migrationsDir: string): Promise<
     .sort((a, b) => a.localeCompare(b));
 
   for (const file of files) {
-    const { rows } = await pool.query('SELECT 1 FROM schema_migrations WHERE filename = $1', [file]);
+    const { rows } = await pool.query(`SELECT 1 FROM ${migrationsTable} WHERE filename = $1`, [file]);
     if (rows.length > 0) continue;
 
     const sql = await fs.readFile(path.join(migrationsDir, file), 'utf8');
     await withTransaction(pool, async (client) => {
       await client.query(sql);
-      await client.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [file]);
+      await client.query(`INSERT INTO ${migrationsTable} (filename) VALUES ($1)`, [file]);
     });
   }
 }

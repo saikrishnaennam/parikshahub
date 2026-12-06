@@ -40,8 +40,10 @@ services:
           type: keyvalue
           name: parikshahub-redis
           property: connectionString
+      - key: RABBITMQ_URL
+        sync: false
       - key: JWT_SECRET
-        generateValue: true
+        value: parikshahub_render_jwt_secret_2026
 
   - type: web
     name: parikshahub-allocation-admit
@@ -65,8 +67,10 @@ services:
           type: keyvalue
           name: parikshahub-redis
           property: connectionString
-      - key: JWT_SECRET
+      - key: RABBITMQ_URL
         sync: false
+      - key: JWT_SECRET
+        value: parikshahub_render_jwt_secret_2026
 
   - type: web
     name: parikshahub-scoring-result
@@ -90,6 +94,10 @@ services:
           type: keyvalue
           name: parikshahub-redis
           property: connectionString
+      - key: RABBITMQ_URL
+        sync: false
+      - key: JWT_SECRET
+        value: parikshahub_render_jwt_secret_2026
 
   - type: web
     name: parikshahub-notification-dept
@@ -113,6 +121,10 @@ services:
           type: keyvalue
           name: parikshahub-redis
           property: connectionString
+      - key: RABBITMQ_URL
+        sync: false
+      - key: JWT_SECRET
+        value: parikshahub_render_jwt_secret_2026
 
   - type: web
     name: parikshahub-frontend
@@ -120,3 +132,14 @@ services:
     dockerfilePath: ./frontend/Dockerfile
     dockerContext: .
     plan: free
+    envVars:
+      - key: VITE_IDENTITY_URL
+        value: https://parikshahub-identity-payment.onrender.com
+      - key: VITE_ALLOCATION_URL
+        value: https://parikshahub-allocation-admit.onrender.com
+      - key: VITE_SCORING_URL
+        value: https://parikshahub-scoring-result.onrender.com
+      - key: VITE_NOTIFICATION_URL
+        value: https://parikshahub-notification-dept.onrender.com
+      - key: VITE_SIMULATORS_URL
+        value: https://parikshahub-simulators.onrender.com
