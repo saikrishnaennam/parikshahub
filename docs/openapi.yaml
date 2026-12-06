@@ -1,0 +1,161 @@
+openapi: 3.1.0
+info:
+  title: ParikshaHub Public & Department API
+  version: 1.0.0
+  description: Fault-tolerant recruitment exam platform API for Saptagiri State Recruitment Board.
+servers:
+  - url: http://localhost:3001
+    description: Identity & Payment Service
+  - url: http://localhost:3002
+    description: Allocation & Admit Card Service
+  - url: http://localhost:3003
+    description: Scoring & Result Service
+  - url: http://localhost:3004
+    description: Notification & Department Service
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    CorrelationId:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      schema:
+        type: string
+        format: uuid
+    SystemTime:
+      name: X-System-Time
+      in: header
+      required: false
+      schema:
+        type: string
+        format: date-time
+paths:
+  /auth/login:
+    post:
+      summary: Issue role-scoped JWT (candidate, admin, hub, department)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, role]
+              properties:
+                userId: { type: string }
+                role: { type: string, enum: [candidate, admin, hub, department] }
+                deptId: { type: string }
+      responses:
+        '200':
+          description: JWT token issued
+  /applicants:
+    post:
+      summary: Register a new exam applicant
+      responses:
+        '201':
+          description: Applicant created
+  /applicants/{applicantId}/photo:
+    put:
+      summary: Update candidate photo (triggers priority-10 admit card regeneration)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: applicantId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Photo updated
+  /payments/initiate:
+    post:
+      summary: Idempotently initiate Exam Fee (₹500) or Objection Fee (₹100)
+      responses:
+        '200': { description: Payment captured }
+        '202': { description: Gateway timed out, pending callback/reconciliation }
+  /payments/callback:
+    post:
+      summary: Idempotent payment gateway callback handler
+      responses:
+        '200': { description: Ledger settled or replayed idempotently }
+  /centres/{centreId}/cancel:
+    post:
+      summary: Cancel a single centre and selectively reallocate affected candidates
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: centreId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Reallocation summary }
+  /admit-cards/{applicantId}/status:
+    get:
+      summary: Fetch Admit Card status from Redis read model
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: applicantId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Admit card status }
+  /verify-qr/{qrToken}:
+    get:
+      summary: Public QR verification endpoint (VALID vs REVOKED)
+      parameters:
+        - name: qrToken
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: QR status }
+  /omr/batches/init:
+    post:
+      summary: Initialize resumable chunked OMR batch upload (SHA-256 deduplicated)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: Batch initialized }
+  /results/publish:
+    post:
+      summary: Publish computed result revision to Redis CQRS read model
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Results published }
+        '409': { description: Unscored or manual-review sheets remain }
+  /results/lookup/{rollNo}:
+    get:
+      summary: Peak-traffic result lookup served from Redis CQRS read model
+      parameters:
+        - name: rollNo
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/SystemTime'
+      responses:
+        '200': { description: Published candidate score, rank, and delta explanation }
+        '403': { description: Results not yet published (before scheduled minute) }
+  /departments/{deptId}/webhooks:
+    get:
+      summary: Inspect department webhook deliveries
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: deptId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Delivery audit log }
+  /departments/{deptId}/replay:
+    post:
+      summary: Replay failed/pending signed webhooks for a recovered department
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - name: deptId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Replay summary }
